@@ -324,6 +324,20 @@ export default function GenerateQuote({
             and sent to the CRM automatically. */}
       </div>
 
+      {/* Admin only: generating does NOT email the homeowner */}
+      {isAdmin && (
+        <div className="flex items-start gap-3 rounded-lg border border-sky-400/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-100">
+          <span aria-hidden="true" className="text-base leading-5">ℹ️</span>
+          <p>
+            <strong className="text-sky-200">Admin note:</strong> Generating this quote will{" "}
+            <strong>not</strong> email the homeowner. You can open it any time from the{" "}
+            <strong>Admin Dashboard</strong>, make any changes, then click{" "}
+            <strong>&ldquo;Email quote to homeowner&rdquo;</strong> on the quote page when
+            it&apos;s ready to send.
+          </p>
+        </div>
+      )}
+
       <button
         onClick={handleGenerate}
         disabled={
