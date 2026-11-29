@@ -736,25 +736,47 @@ export default async function AdminPage({
     options: { select: { totalIncGst: true } },
     agent: { select: { email: true, companyName: true, role: true } },
   } as const;
-  const [awaitingQuotes, otherQuotes] = await Promise.all([
+  // Paginated: QUOTES_PER_PAGE per page (?qpage=N), approved ones still first.
+  const [awaitingQuotes, otherCount] = await Promise.all([
     prisma.quote.findMany({
       where: { status: "approved" },
       orderBy: { approvedAt: "asc" },
       include: quoteInclude,
     }),
-    prisma.quote.findMany({
-      where: { status: { not: "approved" } },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      include: quoteInclude,
-    }),
+    prisma.quote.count({ where: { status: { not: "approved" } } }),
   ]);
-  const quotes = [...awaitingQuotes, ...otherQuotes];
+  const quoteTotal = awaitingQuotes.length + otherCount;
+  const quotePages = Math.max(1, Math.ceil(quoteTotal / QUOTES_PER_PAGE));
+  const qpageRaw = Array.isArray(sp.qpage) ? sp.qpage[0] : sp.qpage;
+  const quotePage = Math.min(Math.max(1, parseInt(qpageRaw ?? "", 10) || 1), quotePages);
+  const startIdx = (quotePage - 1) * QUOTES_PER_PAGE;
+  const awaitingOnPage = awaitingQuotes.slice(startIdx, startIdx + QUOTES_PER_PAGE);
+  const otherTake = QUOTES_PER_PAGE - awaitingOnPage.length;
+  const otherQuotes =
+    otherTake > 0
+      ? await prisma.quote.findMany({
+          where: { status: { not: "approved" } },
+          orderBy: { createdAt: "desc" },
+          skip: Math.max(0, startIdx - awaitingQuotes.length),
+          take: otherTake,
+          include: quoteInclude,
+        })
+      : [];
+  const quotes = [...awaitingOnPage, ...otherQuotes];
 
-  // Order side: locked-order confirmations (+ latest message).
+  const totalUsers = await prisma.user.count();
+  const totalQuotes = await prisma.quote.count();
+  const totalOrders = await prisma.pricingConfirmation.count();
+
+  // Order side: locked-order confirmations (+ latest message), ORDERS_PER_PAGE per page (?opage=N).
+  const orderPages = Math.max(1, Math.ceil(totalOrders / ORDERS_PER_PAGE));
+  const opageRaw = Array.isArray(sp.opage) ? sp.opage[0] : sp.opage;
+  const orderPage = Math.min(Math.max(1, parseInt(opageRaw ?? "", 10) || 1), orderPages);
+  const orderStart = (orderPage - 1) * ORDERS_PER_PAGE;
   const confirmations = await prisma.pricingConfirmation.findMany({
     orderBy: { createdAt: "desc" },
-    take: 20,
+    skip: orderStart,
+    take: ORDERS_PER_PAGE,
     include: {
       notesLog: {
         orderBy: { createdAt: "desc" },
@@ -763,9 +785,23 @@ export default async function AdminPage({
     },
   });
 
-  const totalUsers = await prisma.user.count();
-  const totalQuotes = await prisma.quote.count();
-  const totalOrders = await prisma.pricingConfirmation.count();
+  // One link builder so users tab / quote page / order page are all kept.
+  const adminHref = (
+    over: { users?: UserTabRole; qpage?: number; opage?: number },
+    hash: string
+  ) => {
+    const users = over.users ?? userTab;
+    const qp = over.qpage ?? quotePage;
+    const op = over.opage ?? orderPage;
+    const u = new URLSearchParams();
+    if (users !== "customer") u.set("users", users);
+    if (qp > 1) u.set("qpage", String(qp));
+    if (op > 1) u.set("opage", String(op));
+    const s = u.toString();
+    return `/admin${s ? `?${s}` : ""}#${hash}`;
+  };
+  const quotePageHref = (p: number) => adminHref({ qpage: p }, "all-quotes");
+  const orderPageHref = (p: number) => adminHref({ opage: p }, "locked-orders");
 
   return (
     <div className="flex justify-center py-10 min-h-screen px-4">
@@ -838,7 +874,7 @@ export default async function AdminPage({
               return (
                 <a
                   key={t.role}
-                  href={t.role === "customer" ? "/admin#registered-users" : `/admin?users=${t.role}#registered-users`}
+                  href={adminHref({ users: t.role }, "registered-users")}
                   className={`-mb-px inline-flex items-center gap-2 rounded-t-xl border border-b-0 px-4 py-2 text-sm font-semibold transition ${
                     on
                       ? "bg-[#db231f] border-[#db231f] text-white shadow-[0_0_16px_rgba(219,35,31,0.45)]"
@@ -994,10 +1030,21 @@ export default async function AdminPage({
                 })}
               </tbody>
             </table>
+
+            <Pager
+              noun="quotes"
+              total={quoteTotal}
+              start={startIdx}
+              perPage={QUOTES_PER_PAGE}
+              page={quotePage}
+              pages={quotePages}
+              prevHref={quotePageHref(quotePage - 1)}
+              nextHref={quotePageHref(quotePage + 1)}
+            />
         </Section>
 
         {/* CONFIRMATIONS */}
-        <Section icon="lock" title="Locked Orders">
+        <Section id="locked-orders" icon="lock" title="Locked Orders">
           <table className="w-full text-sm min-w-[760px]">
             <thead>
               <tr>
@@ -1109,6 +1156,17 @@ export default async function AdminPage({
               })}
             </tbody>
           </table>
+
+          <Pager
+            noun="orders"
+            total={totalOrders}
+            start={orderStart}
+            perPage={ORDERS_PER_PAGE}
+            page={orderPage}
+            pages={orderPages}
+            prevHref={orderPageHref(orderPage - 1)}
+            nextHref={orderPageHref(orderPage + 1)}
+          />
         </Section>
 
         {/* Decorative red glow line */}
@@ -1117,6 +1175,65 @@ export default async function AdminPage({
         </div>
 
       </div>
+    </div>
+  );
+}
+
+// ---- All Quotes pagination ----
+const QUOTES_PER_PAGE = 30;
+const ORDERS_PER_PAGE = 15;
+const PAGE_BTN =
+  "rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-slate-200 hover:bg-white/10 hover:-translate-y-0.5 transition whitespace-nowrap";
+const PAGE_BTN_OFF = "rounded-xl border border-white/5 px-4 py-2 text-slate-600 whitespace-nowrap";
+
+// "Showing x–y of n" + Previous / Page x of y / Next.
+function Pager({
+  noun,
+  total,
+  start,
+  perPage,
+  page,
+  pages,
+  prevHref,
+  nextHref,
+}: {
+  noun: string;
+  total: number;
+  start: number;
+  perPage: number;
+  page: number;
+  pages: number;
+  prevHref: string;
+  nextHref: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 mt-5 text-sm">
+      <span className="text-xs text-slate-400">
+        {total === 0
+          ? `No ${noun} yet.`
+          : `Showing ${start + 1}–${Math.min(start + perPage, total)} of ${total} ${noun}`}
+      </span>
+      {pages > 1 && (
+        <div className="flex items-center gap-2">
+          {page > 1 ? (
+            <a href={prevHref} className={PAGE_BTN}>
+              ← Previous
+            </a>
+          ) : (
+            <span className={PAGE_BTN_OFF}>← Previous</span>
+          )}
+          <span className="rounded-full border border-[#ff5a2c]/40 bg-[#ff5a2c]/10 px-4 py-1.5 font-semibold text-white whitespace-nowrap">
+            Page {page} of {pages}
+          </span>
+          {page < pages ? (
+            <a href={nextHref} className={PAGE_BTN}>
+              Next →
+            </a>
+          ) : (
+            <span className={PAGE_BTN_OFF}>Next →</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
